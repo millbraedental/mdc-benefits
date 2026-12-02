@@ -45,7 +45,7 @@ subscriber_name: If PATIENT full name matches SUBSCRIBER full name → "Patient"
 
 group_number: PLAN INFORMATION → Group Number (not Policy ID, not Group Name)
 
-effective_date: PLAN INFORMATION → Original Effective Date. If Original Effective Date is missing, fall back to Current Effective Date. Never use Renewal Date. Format: DD-MMM-YY.
+effective_date: PLAN INFORMATION → Enrollment Date. Stratus may use Enrollment Date as the member's effective date; search the complete PLAN INFORMATION section and use it whenever present. If Enrollment Date is absent, fall back to Original Effective Date, then Current Effective Date. Never substitute Benefit Period Start, Benefit Period End, Renewal Date, verification date, or appointment date. If none of Enrollment Date, Original Effective Date, or Current Effective Date is present, output "Please Review" and create a review_conflicts item so the user can enter a custom date. Format a located date as DD-MMM-YY.
 
 last_bwx: TREATMENT HISTORY → D0274 → most recent date. If no history or D0274 missing → "Auth". Format: DD-MMM-YY or Auth.
 
