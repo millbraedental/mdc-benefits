@@ -20,13 +20,13 @@ type ReviewResponse = {
   costUsd: number | null
 }
 
-const APP_VERSION = "V1.53"
+const APP_VERSION = "V1.54"
 
 type CobChoice = "harvested" | "standard" | "non_dup" | "carve_out" | "mob" | "no_cob" | "unknown" | "custom"
 type IncentiveChoice = "yes" | "no"
 type OrthoMissingChoice = "auth" | "missing" | "custom"
 type WaitingPeriodChoice = "harvested" | "custom" | "review"
-type MissingFieldChoice = "harvested" | "custom" | "unknown"
+type MissingFieldChoice = "harvested" | "custom" | "unknown" | "auth"
 
 function predefinedCobAlert(value: unknown) {
   const normalized = String(value ?? "").trim().toUpperCase()
@@ -158,6 +158,7 @@ export default function Home() {
       for (const field of missingReviewFields(pendingFields)) {
         const choice = missingFieldChoices[field.key] ?? "custom"
         if (choice === "unknown") draftFields[field.key] = "UNKNOWN"
+        if (choice === "auth") draftFields[field.key] = "AUTH"
         if (choice === "custom" && missingFieldCustom[field.key]?.trim()) {
           draftFields[field.key] = missingFieldCustom[field.key].trim()
         }
@@ -400,7 +401,9 @@ export default function Home() {
         ? harvested
         : choice === "unknown"
           ? "UNKNOWN"
-          : (missingFieldCustom[field.key] ?? "").trim()
+          : choice === "auth"
+            ? "AUTH"
+            : (missingFieldCustom[field.key] ?? "").trim()
       if (choice === "custom" && !resolvedValue) {
         setErrorMsg(`Please enter the custom value for ${fieldLabel(field.key)}.`)
         return
@@ -826,6 +829,10 @@ export default function Home() {
                     <label className="flex items-center gap-2 text-sm font-semibold">
                       <input type="radio" name={`missing-${field.key}`} checked={choice === "unknown"} onChange={() => setMissingFieldChoices((current) => ({ ...current, [field.key]: "unknown" }))} />
                       UNKNOWN
+                    </label>
+                    <label className="flex items-center gap-2 text-sm font-semibold">
+                      <input type="radio" name={`missing-${field.key}`} checked={choice === "auth"} onChange={() => setMissingFieldChoices((current) => ({ ...current, [field.key]: "auth" }))} />
+                      AUTH
                     </label>
                     <label className="flex items-center gap-2 text-sm font-semibold text-red-700">
                       <input type="checkbox" checked={redFields.includes(field.key)} onChange={(event) => setRedFields((current) => event.target.checked ? [...current, field.key] : current.filter((key) => key !== field.key))} />
