@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useRef } from "react"
 import { FIELDS } from "@/lib/fields"
+import JSZip from "jszip"
 
 type Status = "idle" | "extracting" | "review" | "rendering" | "done" | "error"
 type ReviewConflict = {
@@ -20,7 +21,7 @@ type ReviewResponse = {
   costUsd: number | null
 }
 
-const APP_VERSION = "V1.54"
+const APP_VERSION = "V1.55"
 
 type CobChoice = "harvested" | "standard" | "non_dup" | "carve_out" | "mob" | "no_cob" | "unknown" | "custom"
 type IncentiveChoice = "yes" | "no"
@@ -82,6 +83,20 @@ function fieldLabel(key: string) {
   return labels[key] ?? key.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase())
 }
 
+function csvCell(value: unknown) {
+  const text = value === null || value === undefined
+    ? ""
+    : typeof value === "object"
+      ? JSON.stringify(value)
+      : String(value)
+  return `"${text.replaceAll('"', '""')}"`
+}
+
+function buildCsv(record: Record<string, unknown>) {
+  const columns = Object.keys(record)
+  return `${columns.map(csvCell).join(",")}\r\n${columns.map((column) => csvCell(record[column])).join(",")}\r\n`
+}
+
 const HEADER_FLAGS = [
   ["oon_auth", "?OON? - AUTH"],
   ["ok_for_hyg", "OK FOR HYG"],
@@ -105,8 +120,12 @@ export default function Home() {
   const [status, setStatus] = useState<Status>("idle")
   const [errorMsg, setErrorMsg] = useState("")
   const [resultUrl, setResultUrl] = useState("")
+  const [resultBlob, setResultBlob] = useState<Blob | null>(null)
   const [previewUrl, setPreviewUrl] = useState("")
   const [filename, setFilename] = useState("")
+  const [completedFields, setCompletedFields] = useState<Record<string, unknown> | null>(null)
+  const [completedAnnotations, setCompletedAnnotations] = useState<Record<string, unknown> | null>(null)
+  const [packaging, setPackaging] = useState(false)
   const [costUsd, setCostUsd] = useState<number | null>(null)
   const [passcode, setPasscode] = useState("")
   const [fullFile, setFullFile] = useState<File | null>(null)
@@ -280,6 +299,10 @@ export default function Home() {
     setStatus("extracting")
     setErrorMsg("")
     setResultUrl("")
+    setResultBlob(null)
+    setCompletedFields(null)
+    setCompletedAnnotations(null)
+    setPackaging(false)
     setPreviewUrl("")
     setCostUsd(null)
     setPendingFields(null)
@@ -367,14 +390,67 @@ export default function Home() {
     }
   }
 
-  async function acceptRenderedImage(res: Response) {
+  async function acceptRenderedImage(
+    res: Response,
+    completed?: { fields: Record<string, unknown>; annotations: Record<string, unknown> }
+  ) {
     const blob = await res.blob()
     const url = URL.createObjectURL(blob)
     const disposition = res.headers.get("Content-Disposition") ?? ""
     const match = disposition.match(/filename="(.+)"/)
     setFilename(match ? match[1] : "benefits_form.jpg")
     setResultUrl(url)
+    setResultBlob(blob)
+    setCompletedFields(completed?.fields ?? null)
+    setCompletedAnnotations(completed?.annotations ?? null)
     setStatus("done")
+  }
+
+  async function downloadJpgCsvPackage() {
+    if (!resultBlob || !completedFields || !completedAnnotations) return
+    setPackaging(true)
+    setErrorMsg("")
+    try {
+      const baseName = filename.replace(/\.jpe?g$/i, "") || "benefits_breakdown"
+      const csvRecord: Record<string, unknown> = {
+        export_version: APP_VERSION,
+        exported_at: new Date().toISOString(),
+        completed_jpg_filename: filename,
+        source_full_pdf: fullFile?.name ?? "",
+        source_basic_pdf: basicFile?.name ?? "",
+        estimated_openai_cost_usd: costUsd,
+        review_notes: reviewNotes,
+        ...completedFields,
+        annotation_primary_status: completedAnnotations.primaryStatus,
+        annotation_carrier: completedAnnotations.carrier,
+        annotation_flags: completedAnnotations.flags,
+        annotation_cob_alert_text: completedAnnotations.cobAlertText,
+        annotation_incentive_alert: completedAnnotations.incentiveAlert,
+        annotation_incentive_color: completedAnnotations.incentiveColor,
+        annotation_ortho_color: completedAnnotations.orthoColor,
+        annotation_hyg_six_month_alert: completedAnnotations.hygSixMonthAlert,
+        annotation_red_fields: completedAnnotations.redFields,
+        annotation_top_notice_text: completedAnnotations.topNoticeText,
+        annotation_top_notice_color: completedAnnotations.topNoticeColor,
+        annotation_bwx_frequency_alert: completedAnnotations.bwxFreqAlert,
+      }
+      const zip = new JSZip()
+      zip.file(filename, resultBlob)
+      zip.file(`${baseName}.csv`, buildCsv(csvRecord))
+      const packageBlob = await zip.generateAsync({ type: "blob", compression: "DEFLATE" })
+      const packageUrl = URL.createObjectURL(packageBlob)
+      const link = document.createElement("a")
+      link.href = packageUrl
+      link.download = `${baseName}.zip`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(packageUrl), 1000)
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : "Could not create the JPG and CSV package.")
+    } finally {
+      setPackaging(false)
+    }
   }
 
   async function handleResolvedRender() {
@@ -575,30 +651,31 @@ export default function Home() {
     setReviewNotes(notes.join("\n\n"))
 
     try {
+      const resolvedAnnotations = {
+        primaryStatus,
+        carrier,
+        flags: [
+          ...headerFlags,
+          ...(incentiveRedBox ? ["incentive_plan_red_box"] : []),
+          ...(compsFrequencyNeedsBox(pendingFields) && compsRedBox === "yes" ? ["comps_freq"] : []),
+        ],
+        cobAlertText,
+        incentiveAlert,
+        incentiveColor: incentiveChoice === "yes" ? "red" : "black",
+        orthoColor,
+        hygSixMonthAlert,
+        redFields,
+        topNoticeText,
+        topNoticeColor: copayAlertColor,
+        bwxFreqAlert: headerFlags.includes("bwx_freq") && bwxFreqAlert,
+      }
       const res = await fetch("/api/render", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           passcode,
           fields: resolvedFields,
-          annotations: {
-            primaryStatus,
-            carrier,
-            flags: [
-              ...headerFlags,
-              ...(incentiveRedBox ? ["incentive_plan_red_box"] : []),
-              ...(compsFrequencyNeedsBox(pendingFields) && compsRedBox === "yes" ? ["comps_freq"] : []),
-            ],
-            cobAlertText,
-            incentiveAlert,
-            incentiveColor: incentiveChoice === "yes" ? "red" : "black",
-            orthoColor,
-            hygSixMonthAlert,
-            redFields,
-            topNoticeText,
-            topNoticeColor: copayAlertColor,
-            bwxFreqAlert: headerFlags.includes("bwx_freq") && bwxFreqAlert,
-          },
+          annotations: resolvedAnnotations,
         }),
       })
 
@@ -607,7 +684,7 @@ export default function Home() {
         throw new Error(json.error ?? "Rendering failed")
       }
 
-      await acceptRenderedImage(res)
+      await acceptRenderedImage(res, { fields: resolvedFields, annotations: resolvedAnnotations })
     } catch (err) {
       const message = err instanceof Error ? err.message : "Something went wrong"
       setErrorMsg(message)
@@ -1182,6 +1259,7 @@ export default function Home() {
         {status === "done" && resultUrl && (
           <div className="mt-6 space-y-3">
             <img src={resultUrl} alt="Completed benefits form" className="w-full rounded-lg border border-gray-200 shadow-sm" />
+            {errorMsg && <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{errorMsg}</p>}
             {costUsd !== null && (
               <div className="rounded-lg border border-gray-200 bg-white px-4 py-3 text-center text-sm text-gray-700">
                 Estimated OpenAI cost for this run: <span className="font-semibold">${costUsd.toFixed(4)}</span>
@@ -1208,21 +1286,38 @@ export default function Home() {
                 />
               </div>
             )}
+            {resultBlob && completedFields && completedAnnotations && (
+              <button
+                type="button"
+                onClick={downloadJpgCsvPackage}
+                disabled={packaging}
+                className="flex w-full items-center justify-center gap-2 rounded-lg bg-green-600 px-4 py-3 text-sm font-medium text-white transition-colors hover:bg-green-700 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                </svg>
+                {packaging ? "Creating JPG + CSV package…" : "Download JPG + CSV (.zip)"}
+              </button>
+            )}
             <a
               href={resultUrl}
               download={filename}
-              className="flex items-center justify-center gap-2 w-full rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium py-3 px-4 transition-colors"
+              className="flex w-full items-center justify-center gap-2 rounded-lg border border-blue-300 bg-white px-4 py-3 text-sm font-medium text-blue-700 transition-colors hover:bg-blue-50"
             >
               <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
               </svg>
-              Download {filename}
+              Download JPG only
             </a>
             <button
               onClick={() => {
                 setStatus("idle")
                 setResultUrl("")
+                setResultBlob(null)
                 setPreviewUrl("")
+                setCompletedFields(null)
+                setCompletedAnnotations(null)
+                setPackaging(false)
                 setCostUsd(null)
                 setFullFile(null)
                 setBasicFile(null)
