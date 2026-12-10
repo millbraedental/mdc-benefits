@@ -2,7 +2,6 @@
 
 import { useEffect, useState, useRef } from "react"
 import { FIELDS } from "@/lib/fields"
-import JSZip from "jszip"
 
 type Status = "idle" | "extracting" | "review" | "rendering" | "done" | "error"
 type ReviewConflict = {
@@ -21,7 +20,7 @@ type ReviewResponse = {
   costUsd: number | null
 }
 
-const APP_VERSION = "V1.55"
+const APP_VERSION = "V1.56"
 
 type CobChoice = "harvested" | "standard" | "non_dup" | "carve_out" | "mob" | "no_cob" | "unknown" | "custom"
 type IncentiveChoice = "yes" | "no"
@@ -54,6 +53,11 @@ function needsMissingReview(value: unknown) {
   return !normalized ||
     /^(?:N\/A|UNKNOWN|MISSING|REVIEW|PLEASE\s+REVIEW)(?:\b|\s*[:\-–—])/.test(normalized) ||
     /\b(?:REVIEW\s+REQUIRED|PLEASE\s+REVIEW)\b/.test(normalized)
+}
+
+function defaultMissingFieldChoice(value: unknown): MissingFieldChoice {
+  const normalized = String(value ?? "").trim().toUpperCase()
+  return /\b(?:UNKNOWN|REVIEW)\b/.test(normalized) ? "auth" : "custom"
 }
 
 function compsFrequencyNeedsBox(fields: Record<string, unknown> | null) {
@@ -125,7 +129,6 @@ export default function Home() {
   const [filename, setFilename] = useState("")
   const [completedFields, setCompletedFields] = useState<Record<string, unknown> | null>(null)
   const [completedAnnotations, setCompletedAnnotations] = useState<Record<string, unknown> | null>(null)
-  const [packaging, setPackaging] = useState(false)
   const [costUsd, setCostUsd] = useState<number | null>(null)
   const [passcode, setPasscode] = useState("")
   const [fullFile, setFullFile] = useState<File | null>(null)
@@ -175,7 +178,7 @@ export default function Home() {
       const draftFields = { ...pendingFields }
 
       for (const field of missingReviewFields(pendingFields)) {
-        const choice = missingFieldChoices[field.key] ?? "custom"
+        const choice = missingFieldChoices[field.key] ?? defaultMissingFieldChoice(pendingFields[field.key])
         if (choice === "unknown") draftFields[field.key] = "UNKNOWN"
         if (choice === "auth") draftFields[field.key] = "AUTH"
         if (choice === "custom" && missingFieldCustom[field.key]?.trim()) {
@@ -302,7 +305,6 @@ export default function Home() {
     setResultBlob(null)
     setCompletedFields(null)
     setCompletedAnnotations(null)
-    setPackaging(false)
     setPreviewUrl("")
     setCostUsd(null)
     setPendingFields(null)
@@ -363,7 +365,9 @@ export default function Home() {
         ))
         setExtractionReviewReasons(json.reviewReasons)
         setIncentiveChoice(String(json.fields.incentive_plan ?? "").trim().toUpperCase() === "YES" ? "yes" : "no")
-        setMissingFieldChoices(Object.fromEntries(missingReviewFields(json.fields).map((field) => [field.key, "custom"])))
+        setMissingFieldChoices(Object.fromEntries(
+          missingReviewFields(json.fields).map((field) => [field.key, defaultMissingFieldChoice(json.fields[field.key])])
+        ))
         setCompsRedBox(compsFrequencyNeedsBox(json.fields) ? "yes" : "no")
         setShowSelectedCobAlert(Boolean(predefinedCobAlert(json.fields.cob)))
         setCostUsd(json.costUsd)
@@ -406,9 +410,8 @@ export default function Home() {
     setStatus("done")
   }
 
-  async function downloadJpgCsvPackage() {
+  function downloadJpgCsvFiles() {
     if (!resultBlob || !completedFields || !completedAnnotations) return
-    setPackaging(true)
     setErrorMsg("")
     try {
       const baseName = filename.replace(/\.jpe?g$/i, "") || "benefits_breakdown"
@@ -434,22 +437,20 @@ export default function Home() {
         annotation_top_notice_color: completedAnnotations.topNoticeColor,
         annotation_bwx_frequency_alert: completedAnnotations.bwxFreqAlert,
       }
-      const zip = new JSZip()
-      zip.file(filename, resultBlob)
-      zip.file(`${baseName}.csv`, buildCsv(csvRecord))
-      const packageBlob = await zip.generateAsync({ type: "blob", compression: "DEFLATE" })
-      const packageUrl = URL.createObjectURL(packageBlob)
-      const link = document.createElement("a")
-      link.href = packageUrl
-      link.download = `${baseName}.zip`
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      window.setTimeout(() => URL.revokeObjectURL(packageUrl), 1000)
+      const csvUrl = URL.createObjectURL(new Blob([buildCsv(csvRecord)], { type: "text/csv;charset=utf-8" }))
+      const triggerDownload = (url: string, downloadName: string) => {
+        const link = document.createElement("a")
+        link.href = url
+        link.download = downloadName
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+      }
+      triggerDownload(resultUrl, filename)
+      triggerDownload(csvUrl, `${baseName}.csv`)
+      window.setTimeout(() => URL.revokeObjectURL(csvUrl), 1000)
     } catch (error) {
-      setErrorMsg(error instanceof Error ? error.message : "Could not create the JPG and CSV package.")
-    } finally {
-      setPackaging(false)
+      setErrorMsg(error instanceof Error ? error.message : "Could not download the JPG and CSV files.")
     }
   }
 
@@ -471,7 +472,7 @@ export default function Home() {
     const missingFieldKeys = new Set(missingFields.map((field) => field.key))
 
     for (const field of missingFields) {
-      const choice = missingFieldChoices[field.key] ?? "custom"
+      const choice = missingFieldChoices[field.key] ?? defaultMissingFieldChoice(pendingFields[field.key])
       const harvested = String(pendingFields[field.key] ?? "")
       const resolvedValue = choice === "harvested"
         ? harvested
@@ -882,7 +883,7 @@ export default function Home() {
             )}
 
             {missingReviewFields(pendingFields).map((field) => {
-              const choice = missingFieldChoices[field.key] ?? "custom"
+              const choice = missingFieldChoices[field.key] ?? defaultMissingFieldChoice(pendingFields?.[field.key])
               const harvested = String(pendingFields?.[field.key] ?? "")
               return (
                 <fieldset key={field.key} className="rounded-lg border border-amber-200 bg-white p-4">
@@ -1289,14 +1290,13 @@ export default function Home() {
             {resultBlob && completedFields && completedAnnotations && (
               <button
                 type="button"
-                onClick={downloadJpgCsvPackage}
-                disabled={packaging}
+                onClick={downloadJpgCsvFiles}
                 className="flex w-full items-center justify-center gap-2 rounded-lg bg-green-600 px-4 py-3 text-sm font-medium text-white transition-colors hover:bg-green-700 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
                 </svg>
-                {packaging ? "Creating JPG + CSV package…" : "Download JPG + CSV (.zip)"}
+                Download JPG + CSV
               </button>
             )}
             <a
@@ -1317,7 +1317,6 @@ export default function Home() {
                 setPreviewUrl("")
                 setCompletedFields(null)
                 setCompletedAnnotations(null)
-                setPackaging(false)
                 setCostUsd(null)
                 setFullFile(null)
                 setBasicFile(null)
