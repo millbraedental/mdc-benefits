@@ -20,7 +20,7 @@ type ReviewResponse = {
   costUsd: number | null
 }
 
-const APP_VERSION = "V1.56"
+const APP_VERSION = "V1.57"
 
 type CobChoice = "harvested" | "standard" | "non_dup" | "carve_out" | "mob" | "no_cob" | "unknown" | "custom"
 type IncentiveChoice = "yes" | "no"
@@ -219,7 +219,11 @@ export default function Home() {
           draftFields.ortho_max = draftOrtho
           draftFields.ortho_pct = ""
         }
-        orthoColor = orthoMissingChoice === "custom" ? orthoCustomColor : "red"
+        orthoColor = orthoMissingChoice === "auth"
+          ? "black"
+          : orthoMissingChoice === "custom"
+            ? orthoCustomColor
+            : "red"
       }
 
       const cobAlertText = cobChoice === "harvested" || cobChoice === "custom"
@@ -608,7 +612,11 @@ export default function Home() {
         setErrorMsg("Please enter the custom Ortho value.")
         return
       }
-      orthoColor = orthoMissingChoice === "custom" ? orthoCustomColor : "red"
+      orthoColor = orthoMissingChoice === "auth"
+        ? "black"
+        : orthoMissingChoice === "custom"
+          ? orthoCustomColor
+          : "red"
       resolvedFields.ortho_max = resolvedOrtho
       resolvedFields.ortho_pct = ""
       notes.push([
@@ -1108,9 +1116,9 @@ export default function Home() {
                 <legend className="px-1 text-sm font-semibold text-gray-900">Missing Ortho Information</legend>
                 <p className="mb-3 text-sm text-gray-700">Choose what to print in the Ortho MAX field.</p>
                 <div className="space-y-3">
-                  <label className="flex items-center gap-2 text-sm font-semibold text-red-700">
+                  <label className="flex items-center gap-2 text-sm font-semibold text-gray-900">
                     <input type="radio" name="ortho-missing-choice" checked={orthoMissingChoice === "auth"} onChange={() => setOrthoMissingChoice("auth")} />
-                    AUTH — red (default)
+                    AUTH — black (default)
                   </label>
                   <label className="flex items-center gap-2 text-sm font-semibold text-red-700">
                     <input type="radio" name="ortho-missing-choice" checked={orthoMissingChoice === "missing"} onChange={() => setOrthoMissingChoice("missing")} />

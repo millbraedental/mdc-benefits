@@ -1,6 +1,7 @@
 import { createCanvas, loadImage, GlobalFonts } from "@napi-rs/canvas"
 import * as fs from "fs"
 import * as path from "path"
+import sharp from "sharp"
 import { FIELDS, CIRCLES, HEADER_BOXES } from "./fields"
 import type { ExtractedFields } from "./extract"
 
@@ -354,7 +355,12 @@ export async function renderForm(
     ctx.stroke()
   }
 
-  return canvas.toBuffer("image/jpeg", 95)
+  // Encode through a lossless canvas buffer and retain full 4:4:4 chroma detail.
+  // This prevents saturated red warning text from bleeding into the white background.
+  return sharp(canvas.toBuffer("image/png"))
+    .withMetadata({ density: 72 })
+    .jpeg({ quality: 100, chromaSubsampling: "4:4:4" })
+    .toBuffer()
 }
 
 export function outputFilename(fields: ExtractedFields): string {
